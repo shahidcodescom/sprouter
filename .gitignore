@@ -1,0 +1,11 @@
+sprouter
+/ai_router
+*.db
+*.db.key
+*.db-shm
+*.db-wal
+.DS_Store
+web/node_modules/
+.env
+.env.local
+.env.*.local

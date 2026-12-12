@@ -1,0 +1,26 @@
+# Version control & editor artifacts
+.git
+.gitignore
+.vscode
+.idea
+.DS_Store
+
+# Environment files (pass runtime config via docker-compose / env, never bake secrets)
+.env
+.env.*
+
+# Local binaries & SQLite databases
+sprouter
+*.db
+*.db.key
+*.db-shm
+*.db-wal
+
+# Node dependencies & build output (rebuilt cleanly in container)
+web/node_modules
+web/dist
+
+# Docker files
+Dockerfile
+docker-compose*.yml
+.dockerignore

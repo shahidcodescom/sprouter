@@ -1,0 +1,45 @@
+services:
+  sprouter:
+    image: ghcr.io/sprouter/sprouter:latest
+    container_name: sprouter
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    ports:
+      - "${HOST_PORT:-9091}:${SERVER_PORT:-9091}"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: ${SERVER_PORT:-9091}
+      # Always store SQLite inside the mounted /data volume regardless of local .env DB_PATH
+      DB_PATH: /data/sprouter.db
+      API_KEY_ENCRYPTION_KEY: ${API_KEY_ENCRYPTION_KEY:-}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      SECURE_COOKIE: ${SECURE_COOKIE:-false}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./sprouter_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$${SERVER_PORT:-9091}/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+# volumes:
+#   sprouter_data:
+#     driver: local
