@@ -24,6 +24,9 @@ FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS go-builder
 
 ARG TARGETOS
 ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=none
+ARG BUILD_DATE=unknown
 
 WORKDIR /src
 
@@ -40,7 +43,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 \
     GOOS=${TARGETOS:-linux} \
     GOARCH=${TARGETARCH:-$(go env GOARCH)} \
-    go build -trimpath -ldflags="-s -w" -o /out/sprouter .
+    go build -trimpath -ldflags="-s -w -X sprouter/internal/cli.Version=${VERSION} -X sprouter/internal/cli.Commit=${COMMIT} -X sprouter/internal/cli.BuildDate=${BUILD_DATE}" -o /out/sprouter .
 
 # -----------------------------------------------------------------------------
 # Stage 3: Minimal hardened production runtime
