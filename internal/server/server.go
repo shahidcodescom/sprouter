@@ -112,9 +112,11 @@ func (s *Server) registerRoutes() {
 	s.mux.Handle("POST /api/cache/clear", s.requireAuth(http.HandlerFunc(s.handleClearCaches)))
 	s.mux.Handle("POST /api/playground/chat", s.requireAuth(http.HandlerFunc(s.handlePlaygroundChat)))
 
-	// OpenAI-compatible public router endpoints
+	// OpenAI-compatible and Anthropic-compatible public router endpoints
 	s.mux.HandleFunc("GET /v1/models", s.handleOpenAIModels)
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleOpenAIChatCompletions)
+	s.mux.HandleFunc("POST /v1/messages", s.handleAnthropicMessages)
+	s.mux.HandleFunc("POST /v1/messages/count_tokens", s.handleAnthropicCountTokens)
 
 	// Embedded React SPA
 	if s.WebFS != nil {
@@ -170,7 +172,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/v1/") {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, X-Router-Capability, X-Router-Capabilities, X-Router-Use-Case, X-Router-Language, X-Router-Languages, X-Router-Cache, X-Router-Cache-TTL")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-API-Key, Anthropic-Version, Anthropic-Beta, X-Router-Capability, X-Router-Capabilities, X-Router-Use-Case, X-Router-Language, X-Router-Languages, X-Router-Cache, X-Router-Cache-TTL")
 			w.Header().Set("Access-Control-Expose-Headers", "X-Router-Provider, X-Router-Model, X-Router-Attempts, X-Router-Capabilities, X-Router-Languages, X-Router-Cache, X-Router-Cost-USD")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

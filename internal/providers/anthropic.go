@@ -24,9 +24,14 @@ type anthropicSource struct {
 }
 
 type anthropicContentBlock struct {
-	Type   string           `json:"type"`
-	Text   string           `json:"text,omitempty"`
-	Source *anthropicSource `json:"source,omitempty"`
+	Type      string           `json:"type"`
+	Text      string           `json:"text,omitempty"`
+	Source    *anthropicSource `json:"source,omitempty"`
+	ID        string           `json:"id,omitempty"`
+	Name      string           `json:"name,omitempty"`
+	Input     any              `json:"input,omitempty"`
+	ToolUseID string           `json:"tool_use_id,omitempty"`
+	Content   any              `json:"content,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -35,13 +40,16 @@ type anthropicMessage struct {
 }
 
 type anthropicRequest struct {
-	Model       string             `json:"model"`
-	MaxTokens   int                `json:"max_tokens"`
-	System      string             `json:"system,omitempty"`
-	Messages    []anthropicMessage `json:"messages"`
-	Temperature *float64           `json:"temperature,omitempty"`
-	TopP        *float64           `json:"top_p,omitempty"`
-	Stream      bool               `json:"stream,omitempty"`
+	Model         string             `json:"model"`
+	MaxTokens     int                `json:"max_tokens"`
+	System        string             `json:"system,omitempty"`
+	Messages      []anthropicMessage `json:"messages"`
+	Temperature   *float64           `json:"temperature,omitempty"`
+	TopP          *float64           `json:"top_p,omitempty"`
+	StopSequences []string           `json:"stop_sequences,omitempty"`
+	Tools         []any              `json:"tools,omitempty"`
+	ToolChoice    any                `json:"tool_choice,omitempty"`
+	Stream        bool               `json:"stream,omitempty"`
 }
 
 func (a *AnthropicAdapter) modelsEndpoint(baseURL string) string {
@@ -124,17 +132,80 @@ func (a *AnthropicAdapter) translateRequest(cfg ProviderConfig, req ChatCompleti
 			}
 			continue
 		}
+		if m.Role == "tool" {
+			trBlock := anthropicContentBlock{
+				Type:      "tool_result",
+				ToolUseID: m.ToolCallID,
+				Content:   ExtractTextContent(m.Content),
+			}
+			if len(msgs) > 0 && msgs[len(msgs)-1].Role == "user" {
+				if prevBlocks, ok := msgs[len(msgs)-1].Content.([]anthropicContentBlock); ok {
+					msgs[len(msgs)-1].Content = append(prevBlocks, trBlock)
+					continue
+				}
+			}
+			msgs = append(msgs, anthropicMessage{Role: "user", Content: []anthropicContentBlock{trBlock}})
+			continue
+		}
 		role := m.Role
 		if role != "assistant" {
 			role = "user"
 		}
+		var assistantToolBlocks []anthropicContentBlock
+		if role == "assistant" && m.ToolCalls != nil {
+			if b, mErr := json.Marshal(m.ToolCalls); mErr == nil {
+				var tcs []struct {
+					ID       string `json:"id"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				}
+				if json.Unmarshal(b, &tcs) == nil {
+					for _, tc := range tcs {
+						var inp any = map[string]any{}
+						if strings.TrimSpace(tc.Function.Arguments) != "" {
+							var parsedInp any
+							if json.Unmarshal([]byte(tc.Function.Arguments), &parsedInp) == nil {
+								inp = parsedInp
+							}
+						}
+						assistantToolBlocks = append(assistantToolBlocks, anthropicContentBlock{
+							Type:  "tool_use",
+							ID:    tc.ID,
+							Name:  tc.Function.Name,
+							Input: inp,
+						})
+					}
+				}
+			}
+		}
 		if s, ok := m.Content.(string); ok {
-			msgs = append(msgs, anthropicMessage{Role: role, Content: s})
+			if len(assistantToolBlocks) > 0 {
+				var blocks []anthropicContentBlock
+				if s != "" {
+					blocks = append(blocks, anthropicContentBlock{Type: "text", Text: s})
+				}
+				blocks = append(blocks, assistantToolBlocks...)
+				msgs = append(msgs, anthropicMessage{Role: role, Content: blocks})
+			} else {
+				msgs = append(msgs, anthropicMessage{Role: role, Content: s})
+			}
 			continue
 		}
 		parts := ParseContentParts(m.Content)
 		if len(parts) == 0 {
-			msgs = append(msgs, anthropicMessage{Role: role, Content: ExtractTextContent(m.Content)})
+			txt := ExtractTextContent(m.Content)
+			if len(assistantToolBlocks) > 0 {
+				var blocks []anthropicContentBlock
+				if txt != "" {
+					blocks = append(blocks, anthropicContentBlock{Type: "text", Text: txt})
+				}
+				blocks = append(blocks, assistantToolBlocks...)
+				msgs = append(msgs, anthropicMessage{Role: role, Content: blocks})
+			} else {
+				msgs = append(msgs, anthropicMessage{Role: role, Content: txt})
+			}
 			continue
 		}
 		blocks := make([]anthropicContentBlock, 0, len(parts))
@@ -185,6 +256,9 @@ func (a *AnthropicAdapter) translateRequest(cfg ProviderConfig, req ChatCompleti
 				}
 			}
 		}
+		if len(assistantToolBlocks) > 0 {
+			blocks = append(blocks, assistantToolBlocks...)
+		}
 		if len(blocks) == 0 {
 			msgs = append(msgs, anthropicMessage{Role: role, Content: ExtractTextContent(m.Content)})
 		} else {
@@ -195,14 +269,81 @@ func (a *AnthropicAdapter) translateRequest(cfg ProviderConfig, req ChatCompleti
 	if req.MaxTokens != nil && *req.MaxTokens > 0 {
 		maxTok = *req.MaxTokens
 	}
+	var stopSeqs []string
+	switch st := req.Stop.(type) {
+	case string:
+		if st != "" {
+			stopSeqs = []string{st}
+		}
+	case []string:
+		stopSeqs = st
+	case []any:
+		for _, item := range st {
+			if s, ok := item.(string); ok && s != "" {
+				stopSeqs = append(stopSeqs, s)
+			}
+		}
+	}
+	var anthTools []any
+	if req.Tools != nil {
+		if b, mErr := json.Marshal(req.Tools); mErr == nil {
+			var openTools []struct {
+				Type     string `json:"type"`
+				Function struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Parameters  any    `json:"parameters"`
+				} `json:"function"`
+			}
+			if json.Unmarshal(b, &openTools) == nil {
+				for _, ot := range openTools {
+					if ot.Function.Name == "" {
+						continue
+					}
+					schema := ot.Function.Parameters
+					if schema == nil {
+						schema = map[string]any{"type": "object", "properties": map[string]any{}}
+					}
+					anthTools = append(anthTools, map[string]any{
+						"name":         ot.Function.Name,
+						"description":  ot.Function.Description,
+						"input_schema": schema,
+					})
+				}
+			}
+		}
+	}
+	var anthToolChoice any
+	if req.ToolChoice != nil {
+		switch tc := req.ToolChoice.(type) {
+		case string:
+			switch strings.ToLower(strings.TrimSpace(tc)) {
+			case "required":
+				anthToolChoice = map[string]any{"type": "any"}
+			case "none":
+				anthToolChoice = map[string]any{"type": "none"}
+			case "auto":
+				anthToolChoice = map[string]any{"type": "auto"}
+			}
+		case map[string]any:
+			if fn, ok := tc["function"].(map[string]any); ok {
+				if fnName, ok := fn["name"].(string); ok && fnName != "" {
+					anthToolChoice = map[string]any{"type": "tool", "name": fnName}
+				}
+			}
+		}
+	}
 	return anthropicRequest{
-		Model:       cfg.ModelName,
-		MaxTokens:   maxTok,
-		System:      strings.Join(sysParts, "\n\n"),
-		Messages:    msgs,
-		Temperature: req.Temperature,
-		TopP:        req.TopP,
-		Stream:      stream,
+		Model:         cfg.ModelName,
+		MaxTokens:     maxTok,
+		System:        strings.Join(sysParts, "\n\n"),
+		Messages:      msgs,
+		Temperature:   req.Temperature,
+		TopP:          req.TopP,
+		StopSequences: stopSeqs,
+		Tools:         anthTools,
+		ToolChoice:    anthToolChoice,
+		Stream:        stream,
 	}, nil
 }
 
@@ -210,6 +351,8 @@ func mapAnthropicStopReason(reason string) string {
 	switch reason {
 	case "max_tokens":
 		return "length"
+	case "tool_use":
+		return "tool_calls"
 	default:
 		return "stop"
 	}
@@ -263,8 +406,11 @@ func (a *AnthropicAdapter) Chat(ctx context.Context, cfg ProviderConfig, req Cha
 		Model      string `json:"model"`
 		StopReason string `json:"stop_reason"`
 		Content    []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type  string `json:"type"`
+			Text  string `json:"text"`
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Input any    `json:"input"`
 		} `json:"content"`
 		Usage struct {
 			InputTokens  int `json:"input_tokens"`
@@ -276,9 +422,24 @@ func (a *AnthropicAdapter) Chat(ctx context.Context, cfg ProviderConfig, req Cha
 	}
 
 	var texts []string
+	var toolCalls []map[string]any
 	for _, c := range ar.Content {
-		if c.Type == "text" {
+		switch c.Type {
+		case "text":
 			texts = append(texts, c.Text)
+		case "tool_use":
+			argsBytes, _ := json.Marshal(c.Input)
+			if len(argsBytes) == 0 {
+				argsBytes = []byte("{}")
+			}
+			toolCalls = append(toolCalls, map[string]any{
+				"id":   c.ID,
+				"type": "function",
+				"function": map[string]any{
+					"name":      c.Name,
+					"arguments": string(argsBytes),
+				},
+			})
 		}
 	}
 	model := ar.Model
@@ -290,6 +451,11 @@ func (a *AnthropicAdapter) Chat(ctx context.Context, cfg ProviderConfig, req Cha
 		id = fmt.Sprintf("chatcmpl-anth-%d", time.Now().UnixNano())
 	}
 
+	msg := ChatMessage{Role: "assistant", Content: strings.Join(texts, "")}
+	if len(toolCalls) > 0 {
+		msg.ToolCalls = toolCalls
+	}
+
 	return &ChatCompletionResponse{
 		ID:      id,
 		Object:  "chat.completion",
@@ -297,7 +463,7 @@ func (a *AnthropicAdapter) Chat(ctx context.Context, cfg ProviderConfig, req Cha
 		Model:   model,
 		Choices: []ChatChoice{{
 			Index:        0,
-			Message:      ChatMessage{Role: "assistant", Content: strings.Join(texts, "")},
+			Message:      msg,
 			FinishReason: mapAnthropicStopReason(ar.StopReason),
 		}},
 		Usage: &Usage{
@@ -332,6 +498,8 @@ func (a *AnthropicAdapter) ChatStream(ctx context.Context, cfg ProviderConfig, r
 	created := time.Now().Unix()
 	var inputTokens, outputTokens int
 	var currentEvent string
+	toolIdxByBlock := map[int]int{}
+	nextToolIdx := 0
 
 	readNext := func() (*ChatCompletionChunk, error) {
 		for {
@@ -391,16 +559,89 @@ func (a *AnthropicAdapter) ChatStream(ctx context.Context, cfg ProviderConfig, r
 					Model:   cfg.ModelName,
 					Choices: []StreamChoice{{Index: 0, Delta: StreamDelta{Role: "assistant"}}},
 				}, nil
-			case "content_block_delta":
-				if d, ok := payload["delta"].(map[string]any); ok {
-					if txt, ok := d["text"].(string); ok && txt != "" {
+			case "content_block_start":
+				if cb, ok := payload["content_block"].(map[string]any); ok {
+					if cType, _ := cb["type"].(string); cType == "tool_use" {
+						blockIdx := 0
+						if idxF, ok := payload["index"].(float64); ok {
+							blockIdx = int(idxF)
+						}
+						tIdx := nextToolIdx
+						nextToolIdx++
+						toolIdxByBlock[blockIdx] = tIdx
+						tcID, _ := cb["id"].(string)
+						tcName, _ := cb["name"].(string)
 						return &ChatCompletionChunk{
 							ID:      msgID,
 							Object:  "chat.completion.chunk",
 							Created: created,
 							Model:   cfg.ModelName,
-							Choices: []StreamChoice{{Index: 0, Delta: StreamDelta{Content: txt}}},
+							Choices: []StreamChoice{{
+								Index: 0,
+								Delta: StreamDelta{
+									ToolCalls: []map[string]any{{
+										"index": tIdx,
+										"id":    tcID,
+										"type":  "function",
+										"function": map[string]any{
+											"name":      tcName,
+											"arguments": "",
+										},
+									}},
+								},
+							}},
 						}, nil
+					}
+				}
+			case "content_block_delta":
+				if d, ok := payload["delta"].(map[string]any); ok {
+					dType, _ := d["type"].(string)
+					switch dType {
+					case "thinking_delta":
+						if th, ok := d["thinking"].(string); ok && th != "" {
+							return &ChatCompletionChunk{
+								ID:      msgID,
+								Object:  "chat.completion.chunk",
+								Created: created,
+								Model:   cfg.ModelName,
+								Choices: []StreamChoice{{Index: 0, Delta: StreamDelta{ReasoningContent: th}}},
+							}, nil
+						}
+					case "input_json_delta":
+						if pj, ok := d["partial_json"].(string); ok && pj != "" {
+							blockIdx := 0
+							if idxF, ok := payload["index"].(float64); ok {
+								blockIdx = int(idxF)
+							}
+							tIdx := toolIdxByBlock[blockIdx]
+							return &ChatCompletionChunk{
+								ID:      msgID,
+								Object:  "chat.completion.chunk",
+								Created: created,
+								Model:   cfg.ModelName,
+								Choices: []StreamChoice{{
+									Index: 0,
+									Delta: StreamDelta{
+										ToolCalls: []map[string]any{{
+											"index": tIdx,
+											"function": map[string]any{
+												"arguments": pj,
+											},
+										}},
+									},
+								}},
+							}, nil
+						}
+					default:
+						if txt, ok := d["text"].(string); ok && txt != "" {
+							return &ChatCompletionChunk{
+								ID:      msgID,
+								Object:  "chat.completion.chunk",
+								Created: created,
+								Model:   cfg.ModelName,
+								Choices: []StreamChoice{{Index: 0, Delta: StreamDelta{Content: txt}}},
+							}, nil
+						}
 					}
 				}
 			case "message_delta":

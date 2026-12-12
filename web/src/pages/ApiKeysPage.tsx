@@ -27,13 +27,14 @@ export function ApiKeysPage({
   const [editResetSpend, setEditResetSpend] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
-  const [snippetTab, setSnippetTab] = useState<'curl' | 'python' | 'node'>('curl');
+  const [snippetTab, setSnippetTab] = useState<'curl' | 'python' | 'node' | 'anthropic'>('curl');
   const [snippetStream, setSnippetStream] = useState(true);
   const [snippetCap, setSnippetCap] = useState<string>('');
   const [snippetLang, setSnippetLang] = useState<string>('');
 
   const configuredOrigin = (siteBaseUrl || '').trim().replace(/\/+$/, '');
-  const baseUrl = `${configuredOrigin || window.location.origin}/v1`;
+  const rootOrigin = configuredOrigin || window.location.origin;
+  const baseUrl = `${rootOrigin}/v1`;
 
   async function loadKeys() {
     try {
@@ -259,6 +260,21 @@ const resp = await client.chat.completions.create({
 }${hasNodeExtra ? ' as any' : ''});
 
 console.log(resp.choices[0]?.message?.content);`,
+    anthropic: `# Claude Code / Anthropic CLI
+export ANTHROPIC_BASE_URL="${rootOrigin}"
+export ANTHROPIC_API_KEY="${displayKey}"
+
+# Or curl /v1/messages directly (routes to any configured provider)
+curl ${baseUrl}/messages \\
+  -H "Content-Type: application/json" \\
+  -H "x-api-key: ${displayKey}" \\
+  -H "anthropic-version: 2023-06-01" \\
+  -d '{
+    "model": "router-auto",${capLineCurl}${langLineCurl}
+    "max_tokens": 1024,
+    "stream": ${snippetStream},
+    "messages": [{"role": "user", "content": "Hello from Anthropic Messages API!"}]
+  }'`,
   };
 
   return (
@@ -446,9 +462,9 @@ console.log(resp.choices[0]?.message?.content);`,
       <section className="gr-card">
         <div className="gr-card__head">
           <div>
-            <h2 className="gr-h3">OpenAI Endpoint Integration</h2>
+            <h2 className="gr-h3">OpenAI & Anthropic Endpoint Integration</h2>
             <p className="gr-caption">
-              Base URL: <span className="gr-code">{baseUrl}</span> · Optional params: <span className="gr-code">capability</span>, <span className="gr-code">capabilities</span>, <span className="gr-code">language</span>, <span className="gr-code">languages</span>, or <span className="gr-code">use_case</span> (or <span className="gr-code">?stream=true|false</span>).
+              OpenAI Base URL: <span className="gr-code">{baseUrl}</span> · Anthropic Base URL: <span className="gr-code">{rootOrigin}</span> · Optional params: <span className="gr-code">capability</span>, <span className="gr-code">language</span>, <span className="gr-code">use_case</span>.
             </p>
           </div>
           <div className="gr-row" style={{ gap: 12 }}>
@@ -487,14 +503,14 @@ console.log(resp.choices[0]?.message?.content);`,
               <span>stream: {snippetStream ? 'true' : 'false'}</span>
             </label>
             <div className="gr-tabs gr-tabs--pill">
-              {(['curl', 'python', 'node'] as const).map((t) => (
+              {(['curl', 'python', 'node', 'anthropic'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
                   className={`gr-tab ${snippetTab === t ? 'is-active' : ''}`}
                   onClick={() => setSnippetTab(t)}
                 >
-                  {t === 'curl' ? 'cURL' : t === 'python' ? 'Python SDK' : 'Node / TS SDK'}
+                  {t === 'curl' ? 'cURL' : t === 'python' ? 'Python SDK' : t === 'node' ? 'Node / TS SDK' : 'Anthropic / Claude Code'}
                 </button>
               ))}
             </div>
